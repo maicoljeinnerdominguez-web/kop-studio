@@ -1,10 +1,16 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
 
 // Server-side session: an HMAC-signed, httpOnly cookie. The client-side
 // `isAdmin` flag in useAuthStore is only for UI; every protected API route
 // must call requireAdmin()/getSession() instead of trusting the browser.
+//
+// The cookie only proves *who* the user is. Role and name are re-read from the
+// database on every request, and the cookie carries the user's sessionVersion:
+// changing the password bumps it, which invalidates every cookie issued before
+// (e.g. one stolen from another device).
 
 export const SESSION_COOKIE = "kop_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
@@ -16,7 +22,14 @@ export interface SessionUser {
   role: string;
 }
 
-interface SessionPayload extends SessionUser {
+/** What a new session cookie is issued for (sessionVersion comes from the DB row). */
+export interface SessionSubject extends SessionUser {
+  sessionVersion: number;
+}
+
+interface SessionPayload {
+  id: string;
+  v: number;
   exp: number;
 }
 
@@ -41,19 +54,18 @@ function sign(data: string): string {
   return crypto.createHmac("sha256", getSecret()).update(data).digest("base64url");
 }
 
-export function createSessionToken(user: SessionUser): string {
+function createSessionToken(user: SessionSubject): string {
   const payload: SessionPayload = {
     id: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
+    v: user.sessionVersion,
     exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE,
   };
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return `${data}.${sign(data)}`;
 }
 
-export function verifySessionToken(token: string | undefined): SessionUser | null {
+/** Checks the signature and expiry only; getSession() also checks the DB. */
+function readSessionToken(token: string | undefined): SessionPayload | null {
   if (!token) return null;
   const [data, signature] = token.split(".");
   if (!data || !signature) return null;
@@ -66,14 +78,15 @@ export function verifySessionToken(token: string | undefined): SessionUser | nul
 
   try {
     const payload = JSON.parse(Buffer.from(data, "base64url").toString()) as SessionPayload;
+    if (typeof payload.id !== "string" || typeof payload.v !== "number") return null;
     if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
-    return { id: payload.id, email: payload.email, name: payload.name, role: payload.role };
+    return payload;
   } catch {
     return null;
   }
 }
 
-export function setSessionCookie(response: NextResponse, user: SessionUser) {
+export function setSessionCookie(response: NextResponse, user: SessionSubject) {
   response.cookies.set(SESSION_COOKIE, createSessionToken(user), {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -89,7 +102,16 @@ export function clearSessionCookie(response: NextResponse) {
 
 export async function getSession(): Promise<SessionUser | null> {
   const store = await cookies();
-  return verifySessionToken(store.get(SESSION_COOKIE)?.value);
+  const payload = readSessionToken(store.get(SESSION_COOKIE)?.value);
+  if (!payload) return null;
+
+  // Deleted users, demoted admins and revoked sessions lose access immediately
+  const user = await db.user.findUnique({
+    where: { id: payload.id },
+    select: { id: true, email: true, name: true, role: true, sessionVersion: true },
+  });
+  if (!user || user.sessionVersion !== payload.v) return null;
+  return { id: user.id, email: user.email, name: user.name, role: user.role };
 }
 
 /**

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { rewriteImageUrls, rewriteProductImages } from "@/lib/rewriteImages";
 import { getSession, requireAdmin } from "@/lib/auth";
 import { withRatings } from "@/lib/ratings";
+import { releaseExpiredOrders } from "@/lib/orders";
 
 // Ensure every product always has arrays for variants/images (defensive against null/undefined)
 // Also filters out base64 data URLs which can be 4MB+ and kill mobile performance
@@ -22,9 +23,12 @@ function safeProduct(p: Record<string, unknown>) {
 
 export async function GET(request: Request) {
   try {
+    // Return stock held by abandoned online payments (throttled, cheap)
+    await releaseExpiredOrders();
+
     const { searchParams } = new URL(request.url);
     const category = searchParams.get("category");
-    const search = searchParams.get("search");
+    const search = searchParams.get("search")?.slice(0, 100);
     const isNew = searchParams.get("new");
     const isBestseller = searchParams.get("bestseller");
     const sort = searchParams.get("sort");

@@ -2,7 +2,7 @@ import { db } from '@/lib/db';
 import { NextResponse } from 'next/server';
 import { rewriteOrderImages } from '@/lib/rewriteImages';
 import { requireAdmin } from '@/lib/auth';
-import { updateOrderStatus } from '@/lib/orders';
+import { OrderError, updateOrderStatus } from '@/lib/orders';
 
 const VALID_STATUSES = ['PENDING', 'PAID', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 
@@ -93,7 +93,10 @@ export async function PUT(
     });
 
     return NextResponse.json(rewriteOrderImages(updatedOrder as unknown as Record<string, unknown>) as typeof updatedOrder);
-  } catch {
+  } catch (error) {
+    if (error instanceof OrderError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
   }
 }

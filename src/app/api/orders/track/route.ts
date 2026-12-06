@@ -3,6 +3,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { rewriteOrderImagesList } from '@/lib/rewriteImages';
 import { rateLimit } from '@/lib/rateLimit';
 
+// GET /api/orders/track?email=...&ref=KOP-...
+// Public order lookup. It needs BOTH the email used at checkout and the order
+// reference shown on the confirmation page: an email alone would let anyone
+// read a stranger's purchase history. Works for guest orders too.
 export async function GET(request: NextRequest) {
   const limited = rateLimit(request, 'track', 20, 10 * 60 * 1000);
   if (limited) return limited;
@@ -10,26 +14,19 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const email = searchParams.get('email')?.trim().toLowerCase();
+    const reference = searchParams.get('ref')?.trim().toUpperCase();
 
-    if (!email) {
+    if (!email || !reference || email.length > 254 || reference.length > 64) {
       return NextResponse.json(
-        { error: 'Email es requerido' },
+        { error: 'Email y número de pedido son requeridos' },
         { status: 400 }
       );
     }
 
-    const user = await db.user.findUnique({
-      where: { email },
-    });
-
-    if (!user) {
-      return NextResponse.json({ orders: [] });
-    }
-
-    // Public lookup by email: never expose address or contact data
+    // Never expose the address or contact data on this public endpoint
     const orders = await db.order.findMany({
-      where: { userId: user.id },
-      omit: { shippingAddress: true, customerEmail: true, userId: true },
+      where: { reference, customerEmail: email },
+      omit: { shippingAddress: true, customerEmail: true, userId: true, wompiTransactionId: true },
       include: {
         items: {
           include: {
@@ -49,10 +46,13 @@ export async function GET(request: NextRequest) {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      take: 1,
     });
 
-    return NextResponse.json({ orders: rewriteOrderImagesList(orders as unknown as Record<string, unknown>[]) as typeof orders });
+    return NextResponse.json(
+      { orders: rewriteOrderImagesList(orders as unknown as Record<string, unknown>[]) as typeof orders },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch {
     return NextResponse.json(
       { error: 'Error al buscar pedidos' },

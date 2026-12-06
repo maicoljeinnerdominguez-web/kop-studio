@@ -50,6 +50,8 @@ function parseItems(raw: unknown): Map<string, number> {
 
 export async function createOrder(input: CreateOrderInput) {
   const quantities = parseItems(input.items);
+  // Free the stock held by abandoned online payments before reserving more
+  await releaseExpiredOrders();
 
   if (input.acceptPrivacy !== true) {
     throw new OrderError("Debes autorizar el tratamiento de tus datos personales para continuar");
@@ -109,8 +111,11 @@ export async function createOrder(input: CreateOrderInput) {
       if (used.count === 0) {
         throw new OrderError("Este código ya no está disponible");
       }
+      // Clamped so a misconfigured code can never make the order free
       discount =
-        promo.type === "PERCENTAGE" ? Math.round((subtotal * promo.value) / 100) : promo.value;
+        promo.type === "PERCENTAGE"
+          ? Math.round((subtotal * Math.min(promo.value, 100)) / 100)
+          : Math.min(promo.value, subtotal);
     }
 
     const totalAmount = Math.max(0, subtotal + shipping - discount);
@@ -178,15 +183,77 @@ export async function updateOrderStatus(id: string, status: string) {
     const isCancelled = status === "CANCELLED";
     if (wasCancelled !== isCancelled) {
       for (const item of order.items) {
-        await tx.productVariant.update({
-          where: { id: item.productVariantId },
-          data: {
-            stockQuantity: isCancelled ? { increment: item.quantity } : { decrement: item.quantity },
-          },
-        });
+        if (isCancelled) {
+          await tx.productVariant.update({
+            where: { id: item.productVariantId },
+            data: { stockQuantity: { increment: item.quantity } },
+          });
+        } else {
+          // Reopening takes the units back only if they are still in stock
+          const taken = await tx.productVariant.updateMany({
+            where: { id: item.productVariantId, stockQuantity: { gte: item.quantity } },
+            data: { stockQuantity: { decrement: item.quantity } },
+          });
+          if (taken.count === 0) {
+            throw new OrderError("No hay stock suficiente para reabrir este pedido", 409);
+          }
+        }
       }
     }
 
     return tx.order.update({ where: { id }, data: { status } });
   });
+}
+
+// Online (Wompi) orders reserve stock as soon as they are created. If the
+// customer never pays, the reservation is released after this window so
+// abandoned checkouts (or someone creating orders on purpose) can't leave
+// products "sold out" forever. Orders with a transaction still in progress
+// (e.g. a pending PSE payment) get a longer grace period. Manual-payment orders
+// (paymentStatus null) are left for the admin to confirm or cancel.
+const UNPAID_WINDOW_MS = 60 * 60 * 1000; // 1 hour without starting a payment
+const PENDING_PAYMENT_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 h with a payment in progress
+const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+let lastSweep = 0;
+
+/** Cancels expired unpaid online orders and returns their stock (throttled). */
+export async function releaseExpiredOrders(): Promise<void> {
+  const now = Date.now();
+  if (now - lastSweep < SWEEP_INTERVAL_MS) return;
+  lastSweep = now;
+
+  try {
+    const expired = await db.order.findMany({
+      where: {
+        status: "PENDING",
+        paymentStatus: "PENDING",
+        OR: [
+          { wompiTransactionId: null, createdAt: { lt: new Date(now - UNPAID_WINDOW_MS) } },
+          { createdAt: { lt: new Date(now - PENDING_PAYMENT_WINDOW_MS) } },
+        ],
+      },
+      select: { id: true },
+      take: 200,
+    });
+
+    for (const { id } of expired) {
+      await db.$transaction(async (tx) => {
+        // Re-checked inside the transaction in case a payment just arrived
+        const claimed = await tx.order.updateMany({
+          where: { id, status: "PENDING", paymentStatus: "PENDING" },
+          data: { status: "CANCELLED", paymentStatus: "EXPIRED" },
+        });
+        if (claimed.count === 0) return;
+        const items = await tx.orderItem.findMany({ where: { orderId: id } });
+        for (const item of items) {
+          await tx.productVariant.update({
+            where: { id: item.productVariantId },
+            data: { stockQuantity: { increment: item.quantity } },
+          });
+        }
+      });
+    }
+  } catch (error) {
+    console.error("releaseExpiredOrders error:", error);
+  }
 }

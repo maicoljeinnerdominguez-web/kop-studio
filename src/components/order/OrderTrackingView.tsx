@@ -23,6 +23,7 @@ import { Input } from '@/components/ui/input';
    ──────────────────────────────────────────── */
 interface TrackedOrder {
   id: string;
+  reference?: string | null;
   status: string;
   totalAmount: number;
   shippingAddress: string;
@@ -176,7 +177,7 @@ function OrderCard({ order }: { order: TrackedOrder }) {
               Número de pedido
             </p>
             <p className="text-white font-bold tracking-wider text-sm">
-              KOP-{getShortOrderId(order.id)}
+              {order.reference || `KOP-${getShortOrderId(order.id)}`}
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -302,8 +303,8 @@ function NotFoundState({ onBack }: { onBack: () => void }) {
         Pedido no encontrado
       </h3>
       <p className="text-neutral-400 text-sm max-w-xs mb-8">
-        Verifica que el email sea correcto. No encontramos pedidos asociados a
-        esa dirección.
+        Verifica el email y el número de pedido (aparece en la confirmación de
+        tu compra, por ejemplo KOP-XXXX-XXXX).
       </p>
       <Button
         onClick={onBack}
@@ -322,6 +323,7 @@ function NotFoundState({ onBack }: { onBack: () => void }) {
    ──────────────────────────────────────────── */
 export default function OrderTrackingView() {
   const [email, setEmail] = useState('');
+  const [reference, setReference] = useState('');
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
@@ -342,13 +344,18 @@ export default function OrderTrackingView() {
       return;
     }
 
+    const trimmedRef = reference.trim().toUpperCase();
+    if (!trimmedRef) {
+      setError('Ingresa el número de pedido');
+      return;
+    }
+
     setError('');
     setLoading(true);
 
     try {
-      const res = await fetch(
-        `/api/orders/track?email=${encodeURIComponent(trimmedEmail)}`
-      );
+      const params = new URLSearchParams({ email: trimmedEmail, ref: trimmedRef });
+      const res = await fetch(`/api/orders/track?${params.toString()}`);
 
       if (!res.ok) {
         throw new Error();
@@ -368,6 +375,7 @@ export default function OrderTrackingView() {
     setSearched(false);
     setOrders([]);
     setEmail('');
+    setReference('');
     setError('');
   };
 
@@ -391,8 +399,8 @@ export default function OrderTrackingView() {
                   </h1>
                   <div className="w-12 h-0.5 bg-red-600 mx-auto mb-4" />
                   <p className="text-neutral-400 text-sm text-center mb-8">
-                    Ingresa el email con el que realizaste tu compra para ver
-                    el estado de tus pedidos.
+                    Ingresa el email con el que realizaste tu compra y el
+                    número de pedido que aparece en la confirmación.
                   </p>
 
                   <form onSubmit={handleSearch} className="space-y-4">
@@ -414,6 +422,28 @@ export default function OrderTrackingView() {
                         }}
                         disabled={loading}
                         className="bg-black border-[#333] text-white placeholder:text-neutral-600 h-11 rounded-none focus-visible:border-red-600/50 transition-colors"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label
+                        htmlFor="track-reference"
+                        className="text-neutral-500 text-[10px] uppercase tracking-widest font-bold"
+                      >
+                        Número de pedido
+                      </label>
+                      <Input
+                        id="track-reference"
+                        type="text"
+                        autoComplete="off"
+                        placeholder="KOP-XXXX-XXXX"
+                        value={reference}
+                        onChange={(e) => {
+                          setReference(e.target.value);
+                          setError('');
+                        }}
+                        disabled={loading}
+                        className="bg-black border-[#333] text-white placeholder:text-neutral-600 h-11 rounded-none uppercase focus-visible:border-red-600/50 transition-colors"
                       />
                     </div>
 

@@ -302,12 +302,12 @@ model PromoCode {
 | POST | `/api/orders` | Crear orden | `{items:[{variantId,quantity,price}], totalAmount, shippingAddress, userId, customerEmail?}` | Order (201), decrementa stock |
 | GET | `/api/orders/[id]` | Obtener orden | — | Order o 404 |
 | PATCH | `/api/orders/[id]` | Actualizar estado | `{status}` | Order |
-| GET | `/api/orders/track` | Rastrear por email | `?email=` | `{orders: Order[]}` |
+| GET | `/api/orders/track` | Rastrear un pedido (email + número de pedido) | `?email=&ref=` | `{orders: Order[]}` |
 | GET | `/api/search` | Buscar productos | `?q=` (min 2 chars) | `Product[]` (max 8) |
 | POST | `/api/newsletter` | Suscribir | `{email}` | `{success, message}` |
 | POST | `/api/promo` | Validar código | `{code, subtotal}` | `{valid, code?, type?, value?, discountAmount?, error?}` |
 | POST | `/api/promo/use` | Registrar uso | `{code}` | `{success: true}` |
-| GET | `/api/setup/seed` | Seed DB | — | `{success, stats}` |
+| POST | `/api/setup/seed` | Seed DB (primera vez: crea el admin con ADMIN_PASSWORD; luego solo admin) | — | `{success, stats}` |
 
 ### Rutas Admin
 
@@ -512,7 +512,7 @@ src/
 │       ├── promo/
 │       │   ├── route.ts            ← POST (validate)
 │       │   └── use/route.ts        ← POST (register use)
-│       ├── setup/seed/route.ts     ← GET (seed DB)
+│       ├── setup/seed/route.ts     ← POST (seed DB)
 │       └── admin/
 │           ├── route.ts            ← GET (dashboard stats)
 │           ├── orders/
@@ -662,19 +662,21 @@ export default nextConfig;
 ### Paso 6: Esperar a que el deploy esté ✅ verde
 
 ### Paso 7: Seed de la base de datos
-Visitar: `https://tu-app.up.railway.app/api/setup/seed`
-Debería mostrar: `{"success":true,"stats":{...}}`
+Antes, define en Railway `ADMIN_EMAIL` y `ADMIN_PASSWORD` (mínimo 12 caracteres, una clave larga y única).
+Luego envía un POST (no basta con abrir la URL en el navegador):
+`curl -X POST https://tu-app.up.railway.app/api/setup/seed`
+Debería responder: `{"success":true,"stats":{...}}`. La contraseña nunca se muestra en la respuesta.
 
 ### Paso 8: Verificar
 - Entrar a la URL pública
 - Probar registro de usuario
-- Probar login con admin@kopstudio.com / admin123
+- Probar login con ADMIN_EMAIL / ADMIN_PASSWORD
 
 ### LECCIONES APRENDIDAS (errores que NO debes cometer):
 1. ❌ NO usar Dockerfile — Railway lo prefiere sobre Nixpacks. Bórralo si existe.
 2. ❌ NO omitir `"engines": { "node": ">=22" }` en package.json — Nixpacks detecta Node 18 y falla.
 3. ❌ NO usar `npx` en startCommand — Railway runner no tiene Node, usar `bunx` o `node`.
-4. ❌ NO usar `prisma migrate` — usar `prisma db push --accept-data-loss` (sin --skip-generate, Prisma 6 lo removió).
+4. ❌ NO usar `prisma migrate` — usar `prisma db push` SIN `--accept-data-loss`: así un cambio que borraría datos se rechaza y se revisa a mano en lugar de aplicarse en silencio.
 5. ❌ NO dejar el `.env` con `DATABASE_URL=file:...` sin override — El start.sh debe sobreescribirlo.
 6. ❌ NO crear PostgreSQL como servicio separado — Usar `[[plugins]] plugin = "postgresql"` en railway.toml.
 7. ❌ NO usar `NIXPACKS_NODE_VERSION` en `[env]` — Nixpacks no lo lee en fase de detección. Usar `engines` en package.json.
@@ -687,8 +689,10 @@ Debería mostrar: `{"success":true,"stats":{...}}`
 ## 📊 SEED DATA
 
 ### Usuarios:
-- admin@kopstudio.com / admin123 (ADMIN)
+Solo para desarrollo local con `bun run db:seed` (SQLite; el script se niega a correr contra otra base de datos):
+- admin@kopstudio.com / admin123, o ADMIN_PASSWORD si está definida (ADMIN)
 - cliente@kopstudio.com / demo123 (USER)
+En producción el admin se crea con POST /api/setup/seed y ADMIN_PASSWORD.
 
 ### 8 Categorías: New Merch, Bestsellers, Total Looks, Camisetas, Inferiores, Básicos, Accesorios, Descuentos
 

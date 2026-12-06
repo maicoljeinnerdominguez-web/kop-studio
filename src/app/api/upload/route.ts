@@ -11,6 +11,17 @@ const EXT_BY_TYPE: Record<string, string> = {
   "image/gif": ".gif",
 };
 const MAX_SIZE = 5 * 1024 * 1024; // 5MB
+
+// The browser-reported MIME type is just a label the client chooses, so the
+// file's first bytes must match the real image format too.
+function sniffImageType(bytes: Uint8Array): string | null {
+  const starts = (sig: number[], offset = 0) => sig.every((b, i) => bytes[offset + i] === b);
+  if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (starts([0x47, 0x49, 0x46, 0x38])) return "image/gif";
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+  return null;
+}
 const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads", "products");
 
 export async function POST(request: Request) {
@@ -47,9 +58,16 @@ export async function POST(request: Request) {
     const filename = `${crypto.randomUUID()}${ext}`;
     const filePath = path.join(UPLOAD_DIR, filename);
 
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (sniffImageType(bytes) !== file.type) {
+      return NextResponse.json(
+        { error: "El archivo no es una imagen válida" },
+        { status: 400 }
+      );
+    }
+
     // Write file to disk
-    const bytes = await file.arrayBuffer();
-    await writeFile(filePath, Buffer.from(bytes));
+    await writeFile(filePath, bytes);
 
     // Return the API-serving path (works in standalone Docker)
     const url = `/api/uploads/products/${filename}`;

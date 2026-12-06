@@ -3,18 +3,19 @@ import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { createOrder, orderErrorResponse } from "@/lib/orders";
 import { rateLimit } from "@/lib/rateLimit";
+import { isWompiEnabled } from "@/lib/wompi";
 
-// GET /api/orders — admins see all orders; customers only see their own.
+// GET /api/orders — admins see all orders; customers only see the orders
+// placed while logged into their account. Orders are NOT matched by email:
+// emails aren't verified at signup, so anyone could register someone else's
+// address and read their guest orders (with the shipping address).
 export async function GET() {
   const session = await getSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado" }, { status: 401 });
   }
 
-  const where =
-    session.role === "ADMIN"
-      ? {}
-      : { OR: [{ userId: session.id }, { customerEmail: session.email.toLowerCase() }] };
+  const where = session.role === "ADMIN" ? {} : { userId: session.id };
 
   const orders = await db.order.findMany({
     where,
@@ -34,7 +35,17 @@ export async function GET() {
   return NextResponse.json(orders, { headers: { "Cache-Control": "private, no-store" } });
 }
 
+// POST /api/orders — order reserved for manual payment (transfer/WhatsApp).
+// Only offered while online payment is not configured; with Wompi on, orders
+// must go through /api/payments/wompi/checkout so unpaid ones expire.
 export async function POST(request: Request) {
+  if (isWompiEnabled()) {
+    return NextResponse.json(
+      { error: "Completa tu compra con el pago en línea" },
+      { status: 409 }
+    );
+  }
+
   const limited = rateLimit(request, "orders", 10, 10 * 60 * 1000);
   if (limited) return limited;
 

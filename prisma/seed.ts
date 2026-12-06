@@ -3,6 +3,19 @@ import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
+// Local development only: this script DELETES every order, user and product.
+// It refuses to run against anything but the local SQLite file unless
+// ALLOW_DESTRUCTIVE_SEED=yes is set explicitly.
+const isLocalSqlite = (process.env.DATABASE_URL || "").startsWith("file:");
+if (!isLocalSqlite && process.env.ALLOW_DESTRUCTIVE_SEED !== "yes") {
+  console.error(
+    "Refusing to seed: DATABASE_URL is not a local SQLite file and this script wipes all data. " +
+      "Use POST /api/setup/seed for production, or set ALLOW_DESTRUCTIVE_SEED=yes if you really mean it."
+  );
+  process.exit(1);
+}
+const adminPassword = process.env.ADMIN_PASSWORD || "admin123";
+
 async function main() {
   // Clean existing data
   await prisma.orderItem.deleteMany();
@@ -19,7 +32,7 @@ async function main() {
     data: {
       name: "Admin KOP",
       email: "admin@kopstudio.com",
-      passwordHash: await hash("admin123", 10),
+      passwordHash: await hash(adminPassword, 10),
       role: "ADMIN",
     },
   });
@@ -286,7 +299,7 @@ async function main() {
   // No sample reviews: fake reviews are misleading advertising (Ley 1480)
 
   console.log("\n🎉 Seed completed successfully!");
-  console.log(`Admin: admin@kopstudio.com / admin123`);
+  console.log(`Admin: admin@kopstudio.com / ${process.env.ADMIN_PASSWORD ? "(ADMIN_PASSWORD)" : "admin123"}`);
   console.log(`User: cliente@kopstudio.com / demo123`);
 }
 

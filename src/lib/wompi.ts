@@ -83,6 +83,7 @@ export interface WompiTransaction {
   status: string;
   reference: string;
   amount_in_cents: number;
+  currency?: string;
   payment_method_type?: string;
 }
 
@@ -110,16 +111,65 @@ export async function applyWompiTransaction(transaction: WompiTransaction) {
   });
   if (!order) return null;
 
-  // An approved payment must match the order total exactly
+  // An approved payment must match the order total (in COP) exactly
   const expectedCents = Math.round(order.totalAmount * 100);
-  if (transaction.status === 'APPROVED' && transaction.amount_in_cents !== expectedCents) {
+  if (
+    transaction.status === 'APPROVED' &&
+    (transaction.amount_in_cents !== expectedCents ||
+      (transaction.currency !== undefined && transaction.currency !== 'COP'))
+  ) {
     console.error(
-      `Amount mismatch for ${order.reference}: got ${transaction.amount_in_cents}, expected ${expectedCents}`
+      `Amount mismatch for ${order.reference}: got ${transaction.amount_in_cents} ${transaction.currency ?? ''}, expected ${expectedCents} COP`
     );
     return db.order.update({
       where: { id: order.id },
       data: { paymentStatus: 'AMOUNT_MISMATCH', wompiTransactionId: transaction.id },
     });
+  }
+
+  const paymentFields = {
+    wompiTransactionId: transaction.id,
+    paymentMethodType: transaction.payment_method_type || null,
+  };
+
+  // Approved after the order was cancelled by the payment system: it expired,
+  // or an earlier attempt was declined and the customer retried on Wompi with
+  // the same reference. Its stock was already released, so take the units back
+  // if they are still available; otherwise flag it so the admin refunds or
+  // restocks. The money was received either way.
+  const AUTO_CANCELLED = ['EXPIRED', 'DECLINED', 'VOIDED', 'ERROR'];
+  if (
+    order.status === 'CANCELLED' &&
+    AUTO_CANCELLED.includes(order.paymentStatus ?? '') &&
+    transaction.status === 'APPROVED'
+  ) {
+    try {
+      return await db.$transaction(async (tx) => {
+        // Claim the order first: if the webhook and the customer's return page
+        // arrive at the same time, only one of them takes the stock back.
+        const claimed = await tx.order.updateMany({
+          where: { id: order.id, status: 'CANCELLED', paymentStatus: { in: AUTO_CANCELLED } },
+          data: { status: 'PAID', paymentStatus: 'PAID', ...paymentFields },
+        });
+        if (claimed.count === 1) {
+          const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
+          for (const item of items) {
+            const taken = await tx.productVariant.updateMany({
+              where: { id: item.productVariantId, stockQuantity: { gte: item.quantity } },
+              data: { stockQuantity: { decrement: item.quantity } },
+            });
+            if (taken.count === 0) throw new Error('out of stock'); // rolls back the claim
+          }
+        }
+        return tx.order.findUniqueOrThrow({ where: { id: order.id } });
+      });
+    } catch {
+      console.error(`Order ${order.reference} was paid after expiring and is out of stock: needs review`);
+      return db.order.update({
+        where: { id: order.id },
+        data: { paymentStatus: 'PAID_NEEDS_REVIEW', ...paymentFields },
+      });
+    }
   }
 
   // Map Wompi status to the order statuses used by the admin panel
@@ -129,29 +179,43 @@ export async function applyWompiTransaction(transaction: WompiTransaction) {
     VOIDED: 'CANCELLED',
     ERROR: 'CANCELLED',
   };
-  // Never move an order backwards (e.g. SHIPPED -> PAID on a webhook retry)
-  const newStatus = order.status === 'PENDING' ? statusMap[transaction.status] ?? order.status : order.status;
+  const paymentStatus = transaction.status === 'APPROVED' ? 'PAID' : transaction.status;
+  const newStatus = statusMap[transaction.status];
 
   return db.$transaction(async (tx) => {
-    // Payment failed: return stock once
-    if (newStatus === 'CANCELLED' && order.status !== 'CANCELLED') {
-      const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
-      for (const item of items) {
-        await tx.productVariant.update({
-          where: { id: item.productVariantId },
-          data: { stockQuantity: { increment: item.quantity } },
-        });
+    // Only a PENDING order changes status (never move an order backwards, e.g.
+    // SHIPPED -> PAID on a webhook retry). The status check is part of the
+    // update itself, so two simultaneous notifications can't both return the
+    // stock of a failed payment.
+    if (newStatus) {
+      const moved = await tx.order.updateMany({
+        where: { id: order.id, status: 'PENDING' },
+        data: { status: newStatus, paymentStatus, ...paymentFields },
+      });
+      if (moved.count === 1) {
+        if (newStatus === 'CANCELLED') {
+          const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
+          for (const item of items) {
+            await tx.productVariant.update({
+              where: { id: item.productVariantId },
+              data: { stockQuantity: { increment: item.quantity } },
+            });
+          }
+        }
+        return tx.order.findUniqueOrThrow({ where: { id: order.id } });
       }
     }
 
+    // Already settled: record the payment details without changing the status.
+    // A failed retry never overwrites a payment that already went through, and
+    // money received for an order the admin cancelled is flagged for review.
+    if (order.paymentStatus === 'PAID' && transaction.status !== 'APPROVED') {
+      return order;
+    }
+    const flagged = order.status === 'CANCELLED' && transaction.status === 'APPROVED';
     return tx.order.update({
       where: { id: order.id },
-      data: {
-        status: newStatus,
-        paymentStatus: transaction.status === 'APPROVED' ? 'PAID' : transaction.status,
-        wompiTransactionId: transaction.id,
-        paymentMethodType: transaction.payment_method_type || null,
-      },
+      data: { paymentStatus: flagged ? 'PAID_NEEDS_REVIEW' : paymentStatus, ...paymentFields },
     });
   });
 }

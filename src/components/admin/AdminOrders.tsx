@@ -71,6 +71,8 @@ interface AdminOrder {
   totalAmount: number;
   shippingAddress: string;
   customerEmail: string | null;
+  reference?: string | null;
+  paymentStatus?: string | null;
   createdAt: string;
   user: { name: string; email: string };
   items: AdminOrderItem[];
@@ -143,6 +145,15 @@ const STATUS_CONFIG: Record<
     border: 'border-red-500/30',
     icon: XCircle,
   },
+};
+
+// Payment states that need the admin's attention (set by the Wompi integration)
+const PAYMENT_NOTICES: Record<string, string> = {
+  AMOUNT_MISMATCH:
+    'El pago recibido en Wompi no coincide con el total del pedido. Revísalo en el panel de Wompi antes de enviar.',
+  PAID_NEEDS_REVIEW:
+    'Wompi aprobó un pago para este pedido cancelado y no se pudo reservar el stock de nuevo. Reembolsa al cliente desde Wompi, o repón el inventario y márcalo como pagado.',
+  EXPIRED: 'Cancelado automáticamente: el cliente no completó el pago en línea a tiempo y el stock se liberó.',
 };
 
 const STATUS_FLOW: OrderStatus[] = ['PENDING', 'PAID', 'SHIPPED', 'DELIVERED'];
@@ -602,6 +613,11 @@ export default function AdminOrders() {
               </SheetHeader>
 
               <div className="px-6 pb-6 space-y-6">
+                {detailOrder.paymentStatus && PAYMENT_NOTICES[detailOrder.paymentStatus] && (
+                  <div className="border border-yellow-600/40 bg-yellow-600/10 p-3 text-xs text-yellow-300">
+                    {PAYMENT_NOTICES[detailOrder.paymentStatus]}
+                  </div>
+                )}
                 {/* Status Timeline */}
                 <div>
                   <p className="text-neutral-500 text-[10px] uppercase tracking-widest font-bold mb-3">

@@ -14,10 +14,10 @@ case "$DATABASE_URL" in
 esac
 
 # Sync Prisma schema to database.
-# Between identical deploys this is a no-op and won't touch data.
-# --accept-data-loss is needed to prevent interactive prompt (which would hang the container).
-# Safe because: schema is stable between deploys, data lives in PostgreSQL (persistent).
-prisma db push --accept-data-loss --skip-generate 2>&1 || echo "[entrypoint] prisma db push warning (non-fatal)"
+# Additive changes (new tables/columns) are applied automatically. Changes that
+# would DELETE data (dropping a column or table) are refused instead of being
+# applied silently: the deploy keeps running and the log says what to review.
+prisma db push --skip-generate 2>&1 || echo "[entrypoint] prisma db push did not apply changes; review the log above (destructive schema changes are never applied automatically)"
 
 # Start Next.js
 exec node server.js

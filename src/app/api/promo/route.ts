@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { rateLimit } from '@/lib/rateLimit';
 
+// POST /api/promo — preview a code's discount in the cart. Rate limited so
+// codes can't be discovered by trying many combinations.
 export async function POST(request: NextRequest) {
+  const limited = rateLimit(request, 'promo', 20, 10 * 60 * 1000);
+  if (limited) return limited;
+
   try {
     const body = await request.json();
     const { code, subtotal } = body as { code?: string; subtotal?: number };
 
-    if (!code || typeof subtotal !== 'number' || subtotal <= 0) {
+    if (!code || typeof code !== 'string' || code.length > 40 || typeof subtotal !== 'number' || subtotal <= 0) {
       return NextResponse.json(
         { valid: false, error: 'Código y monto requeridos' },
         { status: 400 }
@@ -48,10 +54,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Same clamping as the server-side order total (src/lib/orders.ts)
     const discountAmount =
       promo.type === 'PERCENTAGE'
-        ? Math.round((subtotal * promo.value) / 100)
-        : promo.value;
+        ? Math.round((subtotal * Math.min(promo.value, 100)) / 100)
+        : Math.min(promo.value, subtotal);
 
     return NextResponse.json({
       valid: true,

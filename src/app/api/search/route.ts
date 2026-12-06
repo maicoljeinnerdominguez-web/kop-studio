@@ -4,7 +4,7 @@ import { rewriteProductImages } from "@/lib/rewriteImages";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
-  const q = searchParams.get("q") || "";
+  const q = (searchParams.get("q") || "").trim().slice(0, 100);
 
   if (!q || q.length < 2) {
     return NextResponse.json([]);

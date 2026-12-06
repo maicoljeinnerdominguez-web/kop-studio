@@ -1,7 +1,7 @@
 import { db } from '@/lib/db';
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth';
-import { updateOrderStatus } from '@/lib/orders';
+import { OrderError, updateOrderStatus } from '@/lib/orders';
 
 const VALID_STATUSES = ['PENDING', 'PAID', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 
@@ -76,7 +76,10 @@ export async function PATCH(
     });
 
     return NextResponse.json(updatedOrder);
-  } catch {
+  } catch (error) {
+    if (error instanceof OrderError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
   }
 }

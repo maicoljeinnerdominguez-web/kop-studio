@@ -1,38 +1,49 @@
 import { NextResponse } from "next/server";
 import { hash } from "bcryptjs";
-import crypto from "crypto";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 
-// This endpoint seeds the database with initial data.
-// It only runs when no admin exists yet (first deploy) or when called by a
-// logged-in admin. Safe to run multiple times (uses upsert).
-// The admin password comes from ADMIN_PASSWORD; if unset, a random one is
-// generated and returned ONCE in the response — store it and change it.
+// POST /api/setup/seed — loads the initial catalog (categories, sample
+// products, promo codes). Safe to run more than once (upserts).
+//
+// First install (no admin yet): the admin account is created from the
+// ADMIN_EMAIL / ADMIN_PASSWORD environment variables, and the request is
+// refused if ADMIN_PASSWORD is missing or short. The password is never
+// generated or returned here, so whoever calls this endpoint first on a fresh
+// deploy gains nothing. Once an admin exists, only a logged-in admin can run it.
+// POST (not GET) so a link or image on another site can't trigger it.
 
-export async function GET() {
+export async function POST() {
   const adminCount = await db.user.count({ where: { role: "ADMIN" } });
   if (adminCount > 0 && (await getSession())?.role !== "ADMIN") {
     return NextResponse.json({ error: "No autorizado" }, { status: 403 });
   }
 
-  try {
-    const adminEmail = (process.env.ADMIN_EMAIL || "admin@kopstudio.com").toLowerCase();
-    const generatedPassword = process.env.ADMIN_PASSWORD
-      ? null
-      : crypto.randomBytes(12).toString("base64url");
-    const existingAdmin = await db.user.findUnique({ where: { email: adminEmail } });
+  const adminEmail = (process.env.ADMIN_EMAIL || "admin@kopstudio.com").toLowerCase().trim();
+  const adminPassword = process.env.ADMIN_PASSWORD || "";
+  if (adminCount === 0 && adminPassword.length < 12) {
+    return NextResponse.json(
+      {
+        error:
+          "Configura ADMIN_PASSWORD (mínimo 12 caracteres) en las variables de entorno antes de inicializar la tienda.",
+      },
+      { status: 400 }
+    );
+  }
 
-    const admin =
-      existingAdmin ??
-      (await db.user.create({
-        data: {
+  try {
+    if (adminCount === 0) {
+      await db.user.upsert({
+        where: { email: adminEmail },
+        update: { role: "ADMIN", passwordHash: await hash(adminPassword, 10), sessionVersion: { increment: 1 } },
+        create: {
           name: "Admin KOP",
           email: adminEmail,
-          passwordHash: await hash(process.env.ADMIN_PASSWORD || generatedPassword!, 10),
+          passwordHash: await hash(adminPassword, 10),
           role: "ADMIN",
         },
-      }));
+      });
+    }
 
     // Create categories
     const catMap: Record<string, string> = {};
@@ -274,55 +285,20 @@ export async function GET() {
       });
     }
 
-    // Sample order for admin
-    const mementoProduct = await db.product.findUnique({
-      where: { slug: "memento-tee-gothic-cross" },
-      include: { variants: true },
-    });
-    if (mementoProduct && mementoProduct.variants.length > 0) {
-      const existingOrder = await db.order.findFirst({
-        where: { userId: admin.id },
-      });
-      if (!existingOrder && mementoProduct.variants.length > 1) {
-        await db.order.create({
-          data: {
-            userId: admin.id,
-            status: "DELIVERED",
-            totalAmount: mementoProduct.price * 2 + 15000,
-            shippingAddress: "Calle 72 #10-45, Bogota, Cundinamarca",
-            customerEmail: admin.email,
-            items: {
-              create: {
-                productVariantId: mementoProduct.variants[1].id,
-                quantity: 2,
-                priceAtPurchase: mementoProduct.price,
-              },
-            },
-          },
-        });
-      }
-    }
-
     return NextResponse.json({
       success: true,
       message: "Database seeded successfully",
-      ...(!existingAdmin && generatedPassword
-        ? { adminEmail, adminPassword: generatedPassword, warning: "Guarda esta contraseña: no se volverá a mostrar." }
-        : {}),
       stats: {
-        users: 1,
         categories: categories.length,
         products: productsData.length,
         promoCodes: promoCodes.length,
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
+    console.error("Seed error:", error);
     return NextResponse.json(
-      { success: false, error: message },
+      { success: false, error: "Error al inicializar la base de datos" },
       { status: 500 }
     );
-  } finally {
-    await db.$disconnect();
   }
 }

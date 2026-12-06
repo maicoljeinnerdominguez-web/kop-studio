@@ -19,6 +19,10 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     // React rules
     "react-hooks/exhaustive-deps": "off",
     "react-hooks/purity": "off",
+    // Newer React Compiler checks (eslint-config-next 16.5) that flag existing
+    // components; performance hints, not bugs. Kept visible as warnings.
+    "react-hooks/set-state-in-effect": "warn",
+    "react-hooks/immutability": "warn",
     "react/no-unescaped-entities": "off",
     "react/display-name": "off",
     "react/prop-types": "off",

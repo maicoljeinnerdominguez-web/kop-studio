@@ -100,7 +100,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
           { status: 400 }
         );
       }
-      if (body.type === "PERCENTAGE" && body.value > 100) {
+      if ((body.type ?? existing.type) === "PERCENTAGE" && body.value > 100) {
         return NextResponse.json(
           { error: "El porcentaje de descuento no puede superar el 100%" },
           { status: 400 }
@@ -178,6 +178,17 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     if (Object.keys(data).length === 0) {
       return NextResponse.json(
         { error: "No se proporcionaron campos para actualizar" },
+        { status: 400 }
+      );
+    }
+
+    // Check the combination that will be stored: changing only the type to
+    // PERCENTAGE must not turn a $50.000 fixed discount into "50000%".
+    const finalType = (data.type as string | undefined) ?? existing.type;
+    const finalValue = (data.value as number | undefined) ?? existing.value;
+    if (finalType === "PERCENTAGE" && finalValue > 100) {
+      return NextResponse.json(
+        { error: "El porcentaje de descuento no puede superar el 100%" },
         { status: 400 }
       );
     }

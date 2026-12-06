@@ -82,8 +82,8 @@ export default function UserAuthDialog() {
       return;
     }
 
-    if (regPassword.length < 6) {
-      setError("La contraseña debe tener al menos 6 caracteres");
+    if (regPassword.length < 8) {
+      setError("La contraseña debe tener al menos 8 caracteres");
       return;
     }
 
@@ -376,7 +376,7 @@ export default function UserAuthDialog() {
                   <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-neutral-500" />
                   <input
                     type={showRegPassword ? "text" : "password"}
-                    placeholder="Contraseña * (mín. 6 caracteres)"
+                    placeholder="Contraseña * (mín. 8 caracteres)"
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}
                     className="w-full h-12 bg-[#111] border border-[#1a1a1a] pl-10 pr-12 text-white text-sm placeholder:text-neutral-600 focus:border-white/30 focus:outline-none transition-colors"
